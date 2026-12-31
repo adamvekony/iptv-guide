@@ -30,6 +30,41 @@ for (const c of cfg.channels ?? []) {
 }
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const ENTITY = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+
+function decodeEntities(s) {
+  return String(s)
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+      if (e[0] === '#') {
+        const code = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+        return Number.isFinite(code) ? String.fromCodePoint(code) : m;
+      }
+      return ENTITY[e.toLowerCase()] ?? m;
+    });
+}
+
+function cleanXmltvText(raw) {
+  let s = raw;
+  for (let i = 0; i < 2; i++) {
+    const next = decodeEntities(s);
+    if (next === s) break;
+    s = next;
+  }
+  return s
+    .replace(/<span\b[^>]*class\s*=\s*["'][^"']*age-circle[^"']*["'][^>]*>[\s\S]*?<\/span>/gi, '')
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/?(?:span|div|p|b|strong|i|em|u|a|small|sup|sub|font|img)\b[^>]*>/gi, '')
+    .replace(/[ \t\r\n]{2,}/g, ' ')
+    .trim();
+}
+
+function sanitizeProgrammeXml(xml) {
+  return xml.replace(
+    /(<(title|sub-title|desc)(?:\s[^>]*)?>)([\s\S]*?)(<\/\2>)/gi,
+    (_m, open, _tag, inner, close) => `${open}${esc(cleanXmltvText(inner))}${close}`,
+  );
+}
 
 function parseTime(s) {
   const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?\s*([+-])?(\d{2})?(\d{2})?/.exec((s ?? '').trim());
@@ -81,8 +116,8 @@ for (const url of cfg.sources ?? []) {
     if (!start || !stop || stop < now - KEEP_PAST_MS || start > now + KEEP_FUTURE_MS) continue;
     let list = perId.get(lc);
     if (!list) perId.set(lc, (list = { xml: [], upcoming: false }));
-    // Rewrite the channel attribute to the playlist's exact tvg-id so Kodi always matches.
-    list.xml.push(m[0].replace(/(\schannel\s*=\s*")[^"]*(")/, `$1${esc(wanted.get(lc))}$2`));
+    // Rewrite the channel attribute to the playlist's exact tvg-id and strip escaped inline HTML from titles/descriptions.
+    list.xml.push(sanitizeProgrammeXml(m[0]).replace(/(\schannel\s*=\s*")[^"]*(")/, `$1${esc(wanted.get(lc))}$2`));
     if (stop > now) list.upcoming = true;
   }
   let used = 0;
